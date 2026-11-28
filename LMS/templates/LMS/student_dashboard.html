@@ -11,13 +11,22 @@
     {% for enrollment in enrollments %}
       <div class="bg-white border rounded-xl shadow-sm overflow-hidden flex flex-col justify-between">
         <div class="p-6">
-          <span class="text-xs font-semibold px-2.5 py-1 rounded-full {% if enrollment.is_verified or enrollment.is_paid or enrollment.status == 'PAID' or enrollment.status == 'ACTIVE' %}bg-emerald-100 text-emerald-800{% else %}bg-amber-100 text-amber-800{% endif %}">
-            {% if enrollment.is_verified or enrollment.is_paid or enrollment.status == 'PAID' or enrollment.status == 'ACTIVE' %}
-              PAID
+          <div class="flex items-center justify-between gap-2">
+            {% if enrollment.status == 'COMPLETED' %}
+              <span class="text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
+                ✓ Completed
+              </span>
+            {% elif enrollment.is_verified or enrollment.is_paid or enrollment.status == 'PAID' or enrollment.status == 'ACTIVE' %}
+              <span class="text-xs font-semibold px-2.5 py-1 rounded-full bg-teal-100 text-teal-800">
+                PAID / Active
+              </span>
             {% else %}
-              Pending Payment
+              <span class="text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
+                Pending Payment
+              </span>
             {% endif %}
-          </span>
+          </div>
+
           <h3 class="text-lg font-bold text-gray-900 mt-3">{{ enrollment.course.title }}</h3>
           <p class="text-xs text-gray-500 mt-1">Instructor: {{ enrollment.course.instructor.get_full_name|default:enrollment.course.instructor.username }}</p>
         </div>
@@ -27,7 +36,7 @@
             <a href="{% url 'course_detail' enrollment.course.slug %}" class="text-xs font-bold text-emerald-600 hover:underline">
               Go to Course →
             </a>
-            <!-- Personalized Path Link (Placed inside course loop) -->
+            <!-- Personalized Path Link -->
             <a href="{% url 'student_personalized_path' enrollment.course.id %}" 
                class="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold rounded-lg border border-amber-200 transition">
               <svg class="w-3.5 h-3.5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -36,9 +45,10 @@
               My Path
             </a>
           </div>
-            {% if enrollment.status == 'ACTIVE' or enrollment.status == 'COMPLETED' %}
+
+          {% if enrollment.status == 'ACTIVE' or enrollment.status == 'COMPLETED' or enrollment.status == 'PAID' or enrollment.is_paid %}
             <a href="{% url 'course_recordings' slug=enrollment.course.slug %}"
-              class="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl shadow-sm transition inline-flex items-center gap-1.5">
+               class="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl shadow-sm transition inline-flex items-center gap-1.5">
               <span>🎬</span>
               <span>Lecture Recordings</span>
             </a>
@@ -50,20 +60,12 @@
               <span>Lecture Recordings</span>
             </button>
           {% endif %}
-            {% if enrollment.completed %}
-              <span class="text-xs font-bold text-emerald-700">✓ Completed</span>
-            {% endif %}
-          </div>
         </div>
-      {% empty %}
-        <p class="text-sm text-gray-500 italic col-span-3">You are not currently enrolled in any courses.</p>
-      {% endfor %}
-      {% if enrollment.course.id in paid_course_ids %}
-      <a href="{% url 'course_recordings' enrollment.course.id %}" class="btn btn-primary btn-sm">
-          Lecture Recordings
-      </a>
-      {% endif %}
-    </div>
+      </div>
+    {% empty %}
+      <p class="text-sm text-gray-500 italic col-span-3">You are not currently enrolled in any courses.</p>
+    {% endfor %}
+  </div>
 
   <!-- Live & Upcoming Sessions Section -->
   <div class="bg-white p-4 sm:p-6 rounded-2xl border border-gray-200 shadow-sm mb-10 overflow-visible">
@@ -230,7 +232,7 @@
                 PKR {{ enrollment.course.price|default:"3,500.00" }}
               </td>
               <td class="py-3 px-3">
-                {% if enrollment.is_verified or enrollment.is_paid or enrollment.status == 'PAID' or enrollment.status == 'ACTIVE' %}
+                {% if enrollment.is_verified or enrollment.is_paid or enrollment.status == 'PAID' or enrollment.status == 'ACTIVE' or enrollment.status == 'COMPLETED' %}
                   <span class="text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
                     Paid & Verified
                   </span>
@@ -241,7 +243,7 @@
                 {% endif %}
               </td>
               <td class="py-3 px-3">
-                {% if not enrollment.is_verified and not enrollment.is_paid and enrollment.status != 'PAID' and enrollment.status != 'ACTIVE' %}
+                {% if not enrollment.is_verified and not enrollment.is_paid and enrollment.status != 'PAID' and enrollment.status != 'ACTIVE' and enrollment.status != 'COMPLETED' %}
                   <a href="{% url 'download_challan' enrollment.id %}" target="_blank" class="inline-flex items-center bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] px-3 py-1.5 rounded-lg shadow transition">
                     📄 Print Bank Challan
                   </a>

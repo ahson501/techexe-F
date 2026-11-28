@@ -3266,11 +3266,14 @@ class StudentPersonalizedPathView(LoginRequiredMixin, View):
         course = get_object_or_404(Course, id=course_id)
         
         # Verify student enrollment
-        enrollment = course.enrollments.filter(student=request.user, status__in=['PAID', 'ACTIVE']).first()
+        enrollment = course.enrollments.filter(
+            student=request.user,
+            status__in=['PAID', 'ACTIVE', 'COMPLETED'],
+        ).first()
         if not enrollment:
             messages.error(request, "You are not actively enrolled in this course.")
             return redirect('student_dashboard')
-
+        
         # Run Adaptive Learning Engine
         engine = AdaptiveLearningEngine(student=request.user, course=course)
         remedial_plan = engine.generate_personalized_remedial_plan()

@@ -40,7 +40,7 @@ urlpatterns = [
     path('workflow/', include('core_workflow.urls')),
     path('it-services/', include('it_services.urls')),
     path('LMS/', include('LMS.urls')),
-    
+    path('LIMS/', include('LIMS.urls')),
 ] 
 
 if settings.DEBUG:

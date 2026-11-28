@@ -142,8 +142,17 @@ def login_view(request):
             if user.groups.filter(name__in=['uplc_student', 'uplc_supervisor', 'nmr_student', 'nmr_supervisor', 'mediate_supervisor', 'final_approvar']).exists():
                 return redirect('lab_workflow:post_login_redirect')  # use URL name, not hardcoded path
             
-            
-            # 🏛️ 1. HOD / DEPARTMENT HEAD
+            # LIMS Staff Redirect (ICCBS IAC / Pharma QC / Forensic Staff)
+            if user.groups.filter(name__in=[
+                'lims_intake',
+                'lims_analyst',
+                'lims_section_head',
+                'lims_qa_manager',
+                'lims_admin',
+            ]).exists():
+                return redirect('lims:dashboard')
+
+            # 🏛️ 1.LMS HOD / DEPARTMENT HEAD
             if user.groups.filter(name='LMS_HOD').exists():
                 return redirect('hod_dashboard')
 

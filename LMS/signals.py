@@ -59,29 +59,72 @@ def _send_course_notification(course, subject, build_body):
 
 @receiver(post_save, sender=LessonProgress)
 def check_course_completion(sender, instance, created, **kwargs):
-    """Automatically updates enrollment status to COMPLETED and issues a Certificate when all lessons finish."""
+    """Automatically updates enrollment status to COMPLETED, marks attendance, and issues a Certificate when all lessons finish."""
     if not instance.is_completed:
         return
 
-    enrollment = instance.enrollment
-    course = enrollment.course
-    total_lessons = Lesson.objects.filter(module__course=course).count()
+    enrollment = getattr(instance, 'enrollment', None)
+    if enrollment is not None:
+        student = enrollment.student
+        course = enrollment.course
+    else:
+        student = getattr(instance, 'student', None)
+        lesson = getattr(instance, 'lesson', None)
+        module = getattr(lesson, 'module', None)
+        course = getattr(module, 'course', None)
+        if not student or not course:
+            return
+        enrollment = Enrollment.objects.filter(student=student, course=course).first()
+        if not enrollment:
+            return
 
+    total_lessons = Lesson.objects.filter(module__course=course).count()
     if total_lessons == 0:
         return
 
-    completed_lessons = LessonProgress.objects.filter(
-        enrollment=enrollment,
-        is_completed=True,
-    ).count()
+    progress_fields = {f.name for f in LessonProgress._meta.get_fields()}
+    if 'enrollment' in progress_fields:
+        completed_lessons = LessonProgress.objects.filter(
+            enrollment=enrollment,
+            is_completed=True,
+        ).count()
+    else:
+        completed_lessons = LessonProgress.objects.filter(
+            student=student,
+            lesson__module__course=course,
+            is_completed=True,
+        ).count()
 
     if completed_lessons >= total_lessons and enrollment.status != Enrollment.Status.COMPLETED:
         enrollment.status = Enrollment.Status.COMPLETED
-        enrollment.completed_at = timezone.now()
-        enrollment.save(update_fields=['status', 'completed_at'])
+        enrollment_fields = {
+            f.name for f in Enrollment._meta.get_fields() if getattr(f, 'concrete', False)
+        }
+        update_cols = ['status']
+        if 'completed_at' in enrollment_fields:
+            enrollment.completed_at = timezone.now()
+            update_cols.append('completed_at')
+        enrollment.save(update_fields=update_cols)
+
+        # Auto-mark live session attendance as present upon course completion
+        session_fields = {f.name for f in LiveSession._meta.get_fields()}
+        sessions = (
+            LiveSession.objects.filter(course=course)
+            if 'course' in session_fields
+            else LiveSession.objects.filter(module__course=course)
+        )
+        for session in sessions:
+            attendance, _ = SessionAttendance.objects.get_or_create(
+                session=session,
+                student=student,
+                defaults={'attended': True},
+            )
+            if not attendance.attended:
+                attendance.attended = True
+                attendance.save(update_fields=['attended'])
 
         Certificate.objects.get_or_create(
-            student=enrollment.student,
+            student=student,
             course=course,
         )
 
