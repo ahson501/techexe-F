@@ -22,6 +22,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Callable, Optional
+import base64
+import io
+import qrcode
+import qrcode.image.svg
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -43,10 +47,10 @@ from . import forms as f
 from .models import (
     CertificateOfAnalysis, ChainOfCustodyLog, Client, ElectronicSignature, Instrument, InstrumentUsageLog,
     LabStaffProfile, MethodAuthorization, OOSInvestigation, ReagentStock, ReagentUsage, ResultRevisionHistory,
-    Sample, SampleBatch, SystemAuditTrail, TestMethod, TestResult,
+    Sample, SampleBatch, SystemAuditTrail, TestMethod, TestResult, SampleBankEntry
 )
 
-INTAKE, ANALYST, HEAD, QA, ADMIN = "intake_officer", "analyst", "section_head", "qa_manager", "admin"
+INTAKE, ANALYST, HEAD, QA, IN_CHARGE, ADMIN = "intake_officer", "analyst", "section_head", "qa_manager", "admin", "in_charge"
 PAGE_SIZE = 25
 
 Link = namedtuple("Link", "text url")
@@ -239,7 +243,8 @@ def create_button(request, slug, label, **query):
 
 
 def sample_extras(request, obj):
-    buttons = [create_button(request, "custody", "+ Custody event", sample=obj.pk),
+    buttons = [{"label": "Print Thermal QR Label", "url": reverse("lims:sample-label", args=[obj.pk])},
+               create_button(request, "custody", "+ Custody event", sample=obj.pk),
                create_button(request, "results", "+ Test result", sample=obj.pk)]
     return {
         "buttons": [b for b in buttons if b],
@@ -659,6 +664,7 @@ def resource_queryset(request, resource):
 # =========================================================
 # Dashboard
 # =========================================================
+
 class DashboardView(LabStaffRequiredMixin, View):
     def get(self, request):
         user = request.user
@@ -667,33 +673,111 @@ class DashboardView(LabStaffRequiredMixin, View):
         panels = []
 
         def panel(title, qs, headers, row_fn, url=None, limit=10):
-            panels.append({"title": title, "count": qs.count(), "headers": headers, "url": url,
-                           "rows": [row_fn(o) for o in qs[:limit]]})
+            panels.append({
+                "title": title,
+                "count": qs.count(),
+                "headers": headers,
+                "url": url,
+                "rows": [row_fn(o) for o in qs[:limit]],
+            })
 
         res_row = lambda r: [link(r), display_value(r, "flag"), display_value(r, "stage"), str(r.analyst)]
         base = TestResult.objects.select_related("sample", "method", "analyst")
+
+        # Tier 1: Analyst Drafts
         if has_role(user, (ANALYST,)):
-            panel("My draft results", base.filter(stage="step1_draft", analyst=user), ["Result", "Flag", "Stage", "Analyst"], res_row)
-        if has_role(user, (HEAD, QA, ADMIN)):
-            panel("Awaiting technical review", base.filter(stage="step2_review").exclude(analyst=user),
-                  ["Result", "Flag", "Stage", "Analyst"], res_row)
+            panel(
+                "My draft results",
+                base.filter(stage="step1_draft", analyst=user),
+                ["Result", "Flag", "Stage", "Analyst"],
+                res_row,
+            )
+
+        # Tier 2: Technical Review (Senior Chemist / Section Head)
+        if has_role(user, (HEAD, QA, IN_CHARGE, ADMIN)):
+            panel(
+                "Awaiting technical review",
+                base.filter(stage="step2_review").exclude(analyst=user),
+                ["Result", "Flag", "Stage", "Analyst"],
+                res_row,
+            )
+
+        # Tier 3: Administration / QA Review
         if has_role(user, (QA, ADMIN)):
-            panel("Awaiting QA sign-off", base.filter(stage="step3_qa"), ["Result", "Flag", "Stage", "Analyst"], res_row)
-        panel("Open OOS investigations", OOSInvestigation.objects.exclude(phase="closed").select_related("test_result"),
-              ["OOS", "Result", "Phase"], lambda o: [link(o), link(o.test_result), display_value(o, "phase")],
-              url=reverse("lims:list", args=["oos"]))
-        panel("Seal breaches awaiting acknowledgement",
-              Sample.objects.filter(seal_intact=False, seal_acknowledged_at__isnull=True, is_voided=False),
-              ["Sample", "Status", "Location"], lambda s: [link(s), display_value(s, "status"), s.current_location])
-        panel("Instruments: expired or due within 30 days",
-              Instrument.objects.filter(is_voided=False, next_due_date__lte=soon).order_by("next_due_date"),
-              ["Instrument", "Due", "Status"], lambda i: [link(i), i.next_due_date, instrument_state(i)])
-        panel("Reagents: expired, low or expiring within 30 days",
-              ReagentStock.objects.filter(is_voided=False).filter(
-                  Q(expiry_date__lte=soon) | Q(quantity_available__lte=F("low_stock_threshold"))).order_by("expiry_date"),
-              ["Reagent", "Expiry", "State"], lambda r: [link(r), r.expiry_date, reagent_state(r)])
-        panel("Recently issued certificates", CertificateOfAnalysis.objects.select_related("sample").order_by("-issued_at"),
-              ["Certificate", "Sample", "Issued"], lambda c: [link(c), link(c.sample), dt(c.issued_at)], limit=5)
+            panel(
+                "Awaiting Admin / QA review",
+                base.filter(stage="step3_qa"),
+                ["Result", "Flag", "Stage", "Analyst"],
+                res_row,
+            )
+
+        # Tier 4: Concerned In-Charge Final Approval & Release
+        if has_role(user, (IN_CHARGE, ADMIN)):
+            panel(
+                "Awaiting Concerned In-Charge approval",
+                base.filter(stage="step4_incharge"),
+                ["Result", "Flag", "Stage", "Analyst"],
+                res_row,
+            )
+
+        panel(
+            "Open OOS investigations",
+            OOSInvestigation.objects.exclude(phase="closed").select_related("test_result"),
+            ["OOS", "Result", "Phase"],
+            lambda o: [link(o), link(o.test_result), display_value(o, "phase")],
+            url=reverse("lims:list", args=["oos"]),
+        )
+
+        panel(
+            "Seal breaches awaiting acknowledgement",
+            Sample.objects.filter(seal_intact=False, seal_acknowledged_at__isnull=True, is_voided=False),
+            ["Sample", "Status", "Location"],
+            lambda s: [link(s), display_value(s, "status"), s.current_location],
+        )
+
+        panel(
+            "Instruments: expired or due within 30 days",
+            Instrument.objects.filter(is_voided=False, next_due_date__lte=soon).order_by("next_due_date"),
+            ["Instrument", "Due", "Status"],
+            lambda i: [link(i), i.next_due_date, instrument_state(i)],
+        )
+
+        panel(
+            "Reagents: expired, low or expiring within 30 days",
+            ReagentStock.objects.filter(is_voided=False)
+            .filter(Q(expiry_date__lte=soon) | Q(quantity_available__lte=F("low_stock_threshold")))
+            .order_by("expiry_date"),
+            ["Reagent", "Expiry", "State"],
+            lambda r: [link(r), r.expiry_date, reagent_state(r)],
+        )
+
+        panel(
+            "Recently issued certificates",
+            CertificateOfAnalysis.objects.select_related("sample").order_by("-issued_at"),
+            ["Certificate", "Sample", "Issued"],
+            lambda c: [link(c), link(c.sample), dt(c.issued_at)],
+            limit=5,
+        )
+
+        panel(
+            "Sample Bank: retention hold expired (due for disposal/return)",
+            SampleBankEntry.objects.filter(
+                is_voided=False,
+                status="in_storage",
+                retention_until__isnull=False,
+                retention_until__lte=today,
+            ).select_related("sample"),
+            ["Bank ID", "Sample", "Qty", "Location", "Hold Until"],
+            lambda b: [
+                link(b),
+                link(b.sample),
+                b.quantity_retained or "—",
+                b.storage_location or "—",
+                b.retention_until,
+            ],
+            url=reverse("lims:list", args=["sample-bank"]),
+        )
+
         return render(request, "LIMS/dashboard.html", base_context(request, panels=panels))
 
 
@@ -982,4 +1066,41 @@ class PublicVerifyCoAView(View):
         return render(request, "LIMS/verify.html", {
             "coa": coa, "intact": intact,
             "approver": coa.approved_by.get_full_name() or coa.approved_by.get_username(),
+        })
+    
+# =========================================================
+# QR Labels
+# =========================================================
+
+class SampleLabelView(LabStaffRequiredMixin, View):
+    """Generates a 50mm x 25mm thermal barcode/QR sticker for sample vials & exhibits."""
+
+    def get(self, request, pk):
+        sample = get_object_or_404(
+            Sample.objects.select_related("batch", "batch__client"),
+            pk=pk,
+            is_voided=False,
+        )
+
+        # Encode the direct internal detail URL (or sample_id) into the QR code
+        scan_target = request.build_absolute_uri(reverse("lims:detail", args=["samples", sample.pk]))
+
+        factory = qrcode.image.svg.SvgPathImage
+        qr = qrcode.QRCode(
+            version=None,
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
+            box_size=10,
+            border=1,
+        )
+        qr.add_data(scan_target)
+        qr.make(fit=True)
+        img = qr.make_image(image_factory=factory)
+
+        buf = io.BytesIO()
+        img.save(buf)
+        qr_svg_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        return render(request, "LIMS/label_sample.html", {
+            "sample": sample,
+            "qr_svg_b64": qr_svg_b64,
         })

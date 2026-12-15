@@ -16,6 +16,9 @@ urlpatterns = [
     # Public QR Certificate of Analysis / Forensic Report Verifier (No Login Required)
     path("verify/coa/<uuid:uuid>/", views.PublicVerifyCoAView.as_view(), name="verify-coa"),
 
+    #QR Labels
+    path("samples/<int:pk>/label/", views.SampleLabelView.as_view(), name="sample-label"),
+
     # Controlled File Downloads (Access-Checked & Logged)
     path("<slug:slug>/<int:pk>/file/<str:field>/", views.FileDownloadView.as_view(), name="file"),
 

@@ -215,13 +215,16 @@ def require_role(user, *roles):
 # 1. STAFF ROLES, PIN AUTHENTICATION & 21 CFR PART 11 E-SIGNATURES
 # =========================================================
 class LabStaffProfile(models.Model):
+
     ROLE_CHOICES = [
-        ("intake_officer", "Evidence / Sample Intake Officer"),
-        ("analyst", "Lab Analyst / Forensic Scientist (Tier 1)"),
-        ("section_head", "Senior Chemist / Technical Reviewer (Tier 2)"),
-        ("qa_manager", "QA Manager / Administrative Reviewer (Tier 3)"),
-        ("admin", "System Administrator"),
+    ("intake_officer", "Evidence / Sample Intake Officer"),
+    ("analyst", "Lab Analyst / Forensic Scientist (Tier 1)"),
+    ("section_head", "Senior Chemist / Technical Reviewer (Tier 2)"),
+    ("admin_reviewer", "Administration Department Reviewer (Tier 3)"),
+    ("in_charge", "Concerned In-Charge / QA Director (Tier 4)"),
+    ("admin", "System Administrator (IT)"),
     ]
+
     MAX_PIN_ATTEMPTS = 5
     LOCKOUT_MINUTES = 15
 
@@ -531,7 +534,99 @@ class ChainOfCustodyLog(ImmutableModel):
     def __str__(self):
         return f"{self.sample.sample_id} | {self.get_event_type_display()} -> {self.to_location}"
 
+class SampleBankEntry(models.Model):
+    ENTRY_TYPE_CHOICES = [
+        ("retained", "Retained Sample (Intake)"),
+        ("leftover", "Leftover Sample (Post-Testing)"),
+    ]
 
+    CUSTODY_STATUS_CHOICES = [
+        ("awaiting_receipt", "Awaiting Receipt at Sample Bank"),
+        ("in_storage", "Received & In Storage"),
+        ("issued_retest", "Issued for Retest / Investigation"),
+        ("returned_client", "Returned to Client / Agency"),
+        ("discarded", "Formally Discarded"),
+    ]
+
+    bank_id = models.CharField(max_length=32, unique=True, editable=False)
+    sample = models.ForeignKey(
+        "Sample",
+        on_delete=models.PROTECT,
+        related_name="bank_entries",
+    )
+    entry_type = models.CharField(max_length=16, choices=ENTRY_TYPE_CHOICES)
+    status = models.CharField(
+        max_length=24,
+        choices=CUSTODY_STATUS_CHOICES,
+        default="awaiting_receipt",
+    )
+
+    # Physical storage hierarchy (Vault / Freezer -> Rack -> Box -> Slot)
+    storage_location = models.CharField(
+        max_length=120,
+        blank=True,
+        help_text="e.g., Vault-A / Freezer-02 / Rack-3 / Box-B12",
+    )
+    quantity_retained = models.CharField(
+        max_length=64,
+        blank=True,
+        help_text="e.g., 50 mL, 2 vials, 10 g",
+    )
+    is_sealed = models.BooleanField(default=True)
+    seal_number = models.CharField(max_length=64, blank=True)
+
+    # Retention & disposition lifecycle (21 CFR Part 11 attribution)
+    retention_until = models.DateField(null=True, blank=True)
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="received_bank_samples",
+    )
+    received_at = models.DateTimeField(null=True, blank=True)
+    discarded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="discarded_bank_samples",
+    )
+    discarded_at = models.DateTimeField(null=True, blank=True)
+    disposal_remarks = models.TextField(blank=True)
+
+    is_voided = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "Sample Bank Entry"
+        verbose_name_plural = "Sample Bank Entries"
+
+    def save(self, *args, **kwargs):
+        if self.status == "in_storage" and not self.received_at:
+            self.received_at = timezone.now()
+
+        if not self.bank_id:
+            prefix = "RET" if self.entry_type == "retained" else "LFT"
+            year = timezone.now().year
+            with transaction.atomic():
+                last = (
+                    SampleBankEntry.objects.select_for_update()
+                    .filter(bank_id__startswith=f"{prefix}-{year}-")
+                    .order_by("-id")
+                    .first()
+                )
+                seq = (int(last.bank_id.split("-")[-1]) + 1) if last else 1
+                self.bank_id = f"{prefix}-{year}-{seq:04d}"
+                super().save(*args, **kwargs)
+                return
+
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.bank_id} ({self.sample.sample_id})"
+    
 # =========================================================
 # 3. REAGENTS, INSTRUMENTS, ANALYST AUTHORIZATION
 # =========================================================
@@ -763,7 +858,8 @@ class TestResult(models.Model):
         ("step1_draft", "Step 1: Analyst Entry"),
         ("step2_review", "Step 2: Awaiting Section Head / Technical Review"),
         ("step3_qa", "Step 3: Awaiting QA / Administrative Sign-Off"),
-        ("approved", "QA Approved"),
+        ("step4_incharge", "Step 4: Awaiting Concerned In-Charge Approval"),
+        ("approved", "Approved & Released"),
         ("rejected_retest", "Rejected — Re-test Required"),
     ]
     TERMINAL_STAGES = ("approved", "rejected_retest")
@@ -772,8 +868,10 @@ class TestResult(models.Model):
         ("step1_draft", "rejected_retest"),
         ("step2_review", "step3_qa"),
         ("step2_review", "rejected_retest"),
-        ("step3_qa", "approved"),
+        ("step3_qa", "step4_incharge"),
         ("step3_qa", "rejected_retest"),
+        ("step4_incharge", "approved"),
+        ("step4_incharge", "rejected_retest"),
     }
     READING_FIELDS = (
         "method", "instrument", "numeric_reading", "qualitative_reading", "forensic_interpretation",

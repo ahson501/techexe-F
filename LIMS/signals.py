@@ -8,6 +8,7 @@ User = get_user_model()
 
 GROUP_TO_LIMS_ROLE = {
     "lims_admin": "admin",
+    "lims_in_charge": "in_charge",
     "lims_qa_manager": "qa_manager",
     "lims_section_head": "section_head",
     "lims_analyst": "analyst",
