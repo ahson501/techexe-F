@@ -159,20 +159,21 @@
     </div>
 
     <div class="meta">
-      <div>
-        <div class="lab-tag">TechExe LabCore</div>
-        <div class="sample-id">{{ sample.sample_id }}</div>
-        <div class="sample-name">{{ sample.description|default:sample.sample_type }}</div>
-      </div>
-
-      <div>
-        {% if sample.batch %}
-          <div class="sub-line">Ref: {{ sample.batch.batch_number }}</div>
-        {% endif %}
-        <div class="sub-line">Rcv: {{ sample.received_at|date:"Y-m-d" }}</div>
-        {% if sample.storage_condition %}
-          <span class="storage-pill">{{ sample.get_storage_condition_display|default:sample.storage_condition }}</span>
-        {% endif %}
+        <div>
+          <div class="lab-tag">TechExe LabCore</div>
+          <div class="sample-id">{{ sample.sample_id }}</div>
+          <div class="sample-name">{{ sample.description|default:sample.external_ref_code|default:"Sample" }}</div>
+        </div>
+  
+        <div>
+          {% if sample.batch %}
+            <div class="sub-line">Ref: {{ sample.batch.batch_number }}</div>
+          {% endif %}
+          <div class="sub-line">Rcv: {{ sample.batch.received_at|default:sample.created_at|date:"Y-m-d" }}</div>
+          {% if sample.storage_condition %}
+            <span class="storage-pill">{{ sample.get_storage_condition_display|default:sample.storage_condition }}</span>
+          {% endif %}
+        </div>
       </div>
     </div>
   </div>

@@ -35,6 +35,7 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import F, Q
 from django.http import FileResponse, Http404
+from django.utils.html import format_html
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -50,13 +51,27 @@ from .models import (
     Sample, SampleBatch, SystemAuditTrail, TestMethod, TestResult, SampleBankEntry
 )
 
-INTAKE, ANALYST, HEAD, QA, IN_CHARGE, ADMIN = "intake_officer", "analyst", "section_head", "qa_manager", "admin", "in_charge"
+INTAKE, ANALYST, HEAD, QA, IN_CHARGE, ADMIN = "intake_officer", "analyst", "section_head", "qa_manager", "in_charge", "admin" 
 PAGE_SIZE = 25
 
-Link = namedtuple("Link", "text url")
-Badge = namedtuple("Badge", "text css")
 
 
+class Link:
+    def __init__(self, text, url):
+        self.text = text
+        self.url = url
+
+    def __str__(self):
+        return format_html('<a href="{}">{}</a>', self.url, self.text)
+
+
+class Badge:
+    def __init__(self, text, css="muted"):
+        self.text = text
+        self.css = css
+
+    def __str__(self):
+        return format_html('<span class="badge badge-{}">{}</span>', self.css, self.text)
 # =========================================================
 # Helpers
 # =========================================================
@@ -368,6 +383,14 @@ def signature_extras(request, obj):
     rec = obj.record
     return {"fields": [("Signed record", link(rec) if rec is not None else f"{obj.content_type} #{obj.object_id}")]}
 
+def _save_sample_bank(obj, request, creating):
+    if obj.status == "in_storage" and not obj.received_by:
+        obj.received_by = request.user
+        if not obj.received_at:
+            obj.received_at = timezone.now()
+    if obj.status in ("discarded", "returned_client") and not obj.discarded_by:
+        obj.discarded_by = request.user
+        obj.discarded_at = timezone.now()
 
 RESOURCES = {r.slug: r for r in [
     # ---- Intake & custody ----
@@ -377,6 +400,20 @@ RESOURCES = {r.slug: r for r in [
              search=("name", "registration_or_station_code", "contact_person"), filters=("client_type",),
              form=f.ClientForm, create_roles=(INTAKE, QA, ADMIN), edit_roles=(INTAKE, QA, ADMIN),
              can_edit=lambda o: not o.is_voided, extras=client_extras),
+    Resource("sample-bank", SampleBankEntry, "Sample Bank", "Intake & Custody",
+             [("Bank ID", "bank_id"), ("Sample", "sample"), ("Type", "entry_type"),
+              ("Status", "status"), ("Qty", "quantity_retained"), ("Location", "storage_location"),
+              ("Seal", lambda o: "Intact" if o.is_sealed else Badge("Unsealed", "bad")),
+              ("Retain until", "retention_until")],
+             search=("bank_id", "sample__sample_id", "storage_location", "seal_number"),
+             filters=("entry_type", "status", "is_sealed"),
+             select_related=("sample", "received_by", "discarded_by"),
+             form=f.SampleBankForm,
+             create_roles=(INTAKE, ANALYST, HEAD, QA, IN_CHARGE, ADMIN),
+             edit_roles=(INTAKE, HEAD, QA, IN_CHARGE, ADMIN),
+             can_edit=lambda o: not o.is_voided and o.status not in ("discarded", "returned_client"),
+             queryset=lambda req, qs: qs.filter(is_voided=False),
+             before_save=_save_sample_bank),
     Resource("batches", SampleBatch, "Batches / Cases", "Intake & Custody",
              [("Batch / case #", "batch_number"), ("Category", "batch_category"), ("Client", "client"),
               ("Product / case", "product_or_case_title"), ("Received", "received_at")],

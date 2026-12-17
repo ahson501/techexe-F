@@ -9,7 +9,8 @@ from django.utils.timezone import localdate
 
 from .models import (
     CertificateOfAnalysis, ChainOfCustodyLog, Client, Instrument, LabStaffProfile, MethodAuthorization,
-    OOSInvestigation, ReagentStock, ResultRevisionHistory, Sample, SampleBatch, TestMethod, TestResult,
+    OOSInvestigation, ReagentStock, ResultRevisionHistory, Sample, SampleBankEntry, SampleBatch,
+    TestMethod, TestResult,
 )
 
 User = get_user_model()
@@ -75,6 +76,33 @@ class SampleForm(LimsModelForm):
             self.lock("batch", "parent_sample")
 
 
+class SampleBankForm(LimsModelForm):
+    class Meta:
+        model = SampleBankEntry
+        fields = [
+            "sample",
+            "entry_type",
+            "status",
+            "storage_location",
+            "quantity_retained",
+            "is_sealed",
+            "seal_number",
+            "retention_until",
+            "disposal_remarks",
+        ]
+        widgets = {
+            "retention_until": DATE,
+            "disposal_remarks": forms.Textarea(attrs={"rows": 2}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["sample"].queryset = Sample.objects.filter(is_voided=False)
+        if self.instance.pk:
+            # Lock sample & entry_type once RET-/LFT- bank_id is minted
+            self.lock("sample", "entry_type")
+
+
 class ChainOfCustodyForm(LimsModelForm):
     class Meta:
         model = ChainOfCustodyLog
@@ -98,7 +126,7 @@ class ReagentStockForm(LimsModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if self.instance.pk and not (self.request_user and (
-                self.request_user.is_superuser or _role(self.request_user) in ("qa_manager", "admin"))):
+                self.request_user.is_superuser or _role(self.request_user) in ("qa_manager", "in_charge", "admin"))):
             self.lock("quantity_available")  # stock is normally consumed through reagent usage records
 
 
@@ -184,8 +212,8 @@ class OOSInvestigationForm(LimsModelForm):
         super().__init__(*args, **kwargs)
         self.fields["phase"].choices = [c for c in OOSInvestigation.PHASE_CHOICES if c[0] != "closed"]
         u = self.request_user
-        if not (u and (u.is_superuser or _role(u) in ("section_head", "qa_manager"))):
-            self.lock("retest_authorized")  # only Section Head / QA may authorize a re-test
+        if not (u and (u.is_superuser or _role(u) in ("section_head", "qa_manager", "in_charge"))):
+            self.lock("retest_authorized")  # only Section Head / QA / In-Charge may authorize a re-test
 
 
 class LabStaffProfileForm(LimsModelForm):

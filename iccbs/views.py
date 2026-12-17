@@ -147,6 +147,7 @@ def login_view(request):
                 'lims_intake',
                 'lims_analyst',
                 'lims_section_head',
+                'lims_in_charge',
                 'lims_qa_manager',
                 'lims_admin',
             ]).exists():
